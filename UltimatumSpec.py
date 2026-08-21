@@ -12,8 +12,8 @@ Implements the following (in broad terms):
 import re
 class RSUProgram:
     def __init__(self, source):
+        print(source)
         self.code = source
-
 
     def get_tokens(self):
         ''' 
@@ -21,7 +21,7 @@ class RSUProgram:
         unless tokens are invalid Aims to remove comments 
         (contained by /* */ or declared on a line by //)
         '''
-        
+        print("get_tokens")
         tokenChars = "()pqPFLR"
         comment = False
         lines = self.code.splitlines()
@@ -29,11 +29,13 @@ class RSUProgram:
         tokens = []
         currentComment = ""
         currentToken = ""
+        
         for line in lines:
             numbers = (re.findall(r'\d+',line))
+            number = False
             for i in range(len(line)):
                 try:
-                    if line[i] == "/" and line[i+1] == "/":
+                    if line[i] == "/" and line[i+1] == "/" and not comment:
                         comments.append(line[i+2:])
                         break
                     if line[i] == "/" and line[i+1] == "*":
@@ -50,31 +52,51 @@ class RSUProgram:
                 if not comment and line[i] in tokenChars:
                     currentToken += line[i]
                     try:
-                        if line[i+1] in "1234567890":
-                            currentToken += numbers.pop(0)
+                        nextChar = line[i+1]
                     except:
+                        nextChar = "EMPTY"
+                    if currentToken in 'pP' and nextChar not in "1234567890":
+                        print(f"Patterns MUST have identifiers (without whitespace) : {line} ")
+                        raise SyntaxError
+                    try:
+                        if line[i+1] in "1234567890":
+                            number = True
+                            newNum = numbers.pop(0)
+                            if newNum[0] == '0' and len(newNum) > 1:
+                                print("Cannot lead postfixes with 0s")
+                                raise
+                            currentToken += newNum
+                        else:
+                            number = False
+                    except IndexError:
                         pass
+                    except:
+                        raise
                     tokens.append(currentToken)
                     currentToken = ""
-                elif not comment and line[i] in "1234567890" and line[i-1] not in tokenChars:
+                elif not comment and line[i] in "1234567890" and line[i-1] not in tokenChars and not number:
                     print(f"Lonely number on '{line}' (cannot have whitespace/comments before numbers)")
                     raise
-        return tokens
+                elif not line[i].isspace() and not number and not comment and line[i] not in '/*FLRPpq':
+                    print(f"char {line[i]} unrecognised on {line} (could be an undeclared comment)")
+                    raise
+        return list(tokens)
 
     def convert_to_raw(self, tokens):
+        print("convert_to_raw")
         tokens = "".join(tokens)
         # put tokens into RS2 format
         # need to setup scopes as well
         current,patterns = self.identify_patterns(tokens)
         resolved = self.resolve_brackets(current,patterns)
-        return resolved
+        return list(resolved)
 
     def identify_patterns(self,code) -> dict:
-        # can declare a pattern with p and q (to open and close statement)
-        # include an identifier number
-        # can call a pattern with a P followed by the identifier number
-        # returns a dictionary with identifiers and patterns contained
-        # anything inside a scope will have its dict entry become longer 
+        '''
+        Can declare a pattern with p and q (to open and close statement)\n
+        When searching for patterns will look inside current pattern + Pidentifier before regressing a step, 
+        this means inner most patterns are resolved first
+        '''
         stack = []
         current = []
         numbers = (re.findall(r'\d+',code))
@@ -95,7 +117,9 @@ class RSUProgram:
                     currentId = "".join(scope)
                     pattern = False
                 elif patternCall:
-                    current.append(f"P{number}")
+                    scope.append(f"P{number}")
+                    current.append(f"{''.join(scope)}")
+                    scope.pop()
                     patternCall = False
                     continue
                 else:
@@ -108,6 +132,9 @@ class RSUProgram:
             if char == "P":
                 patternCall = True
             elif char == "p":
+                if openBracket:
+                    print("Cannot contain a definition inside brackets")
+                    raise
                 pattern = True
                 stack.append(current)
                 openPattern = True
@@ -149,11 +176,12 @@ class RSUProgram:
         print(patternDict)
         return current,patternDict
 
-    def resolve_brackets(self,brackets,patterns=dict(),parentalStack = []):
+    def resolve_brackets(self,brackets,patterns=dict(),parentalStack = [],scope = []):
+        'Called recursively to resolve any characters and patterns'
         out = ""
         for item in brackets:
             if type(item) == list:
-                newItem = self.resolve_brackets(item,patterns)
+                newItem = self.resolve_brackets(item,patterns,scope = scope)
             elif type(item) == int:
                 if item:
                     newItem = newItem * (item-1)
@@ -162,15 +190,14 @@ class RSUProgram:
                     continue
             elif len(item) > 1:
                 identifier = item
-                print(patterns)
+                identifier = "".join(scope)+identifier
                 try:
-                    print(f"{item} = {patterns[identifier]}")
+                    f"{item} = {patterns[identifier]}"
                 except:
                     while True:
                         try:
                             tempScope = identifier.split("P")
-                            print(tempScope)
-                            retry = "P" + "P".join(identifier.split("P")[2:])
+                            retry = "P".join(tempScope[:-2] + [tempScope[-1]])
                             print(f"{identifier} missing locally, attempting {retry} (layer up)")
                             identifier = retry
                             if len(retry) < 2:
@@ -180,19 +207,25 @@ class RSUProgram:
                             print(f"Could not find key for {item} at any level")
                             raise KeyError
                         try:
-                            print(f"{item} = {patterns[identifier]}")
+                            f"{item} = {patterns[identifier]}"
                         except:
                             continue
                         break
                 newItem = patterns[identifier]
                 if type(newItem) != str:
+                    scope.append(identifier)
+                    # print("".join(scope))
+                    # print(patterns)
                     try:
-                        patterns[identifier] = self.resolve_brackets(newItem,parentalStack=parentalStack)
-                        print("\t"*(len(parentalStack)+1) + f"{identifier} = {patterns[identifier]}")
+                        patterns[identifier] = self.resolve_brackets(newItem,parentalStack=parentalStack,scope = scope)
+                        # print("\t"*(len(parentalStack)+1) + f"{identifier} = {patterns[identifier]}")
                         # try to resolve without patterns (i.e it may not be rescursive)
                     except KeyError as e:
-                        unsolvedID = e.args[0]
-                        print("\t"*len(parentalStack) + f"Attempting to resolve {unsolvedID} for {parentalStack}")
+                        try:
+                            unsolvedID = e.args[0]
+                        except:
+                            unsolvedID = identifier
+                        # print("\t"*len(parentalStack) + f"Attempting to resolve {unsolvedID} for {parentalStack}")
                         if unsolvedID in parentalStack:
                             parentalStack.append(unsolvedID)
                             print("\t"*len(parentalStack) + f"Recursion detected in following patterns : {'->'.join(parentalStack)}")
@@ -201,9 +234,9 @@ class RSUProgram:
                             parentalStack = [] 
                         else:
                             parentalStack.append(unsolvedID)
-                            patterns[unsolvedID] = self.resolve_brackets(patterns[unsolvedID],patterns,parentalStack)
-                            print(f"\t{unsolvedID} resolved")
-                            parentalStack = [] 
+                            patterns[unsolvedID] = self.resolve_brackets(patterns[unsolvedID],patterns,parentalStack,scope = scope)
+                            # print(f"\t{unsolvedID} resolved")
+                            parentalStack = []
                     newItem = patterns[identifier]
             else:
                 newItem = item
@@ -215,7 +248,8 @@ class RSUProgram:
         return out
 
     def execute_raw(self, cmds):
-        ''' Build a path from a string of commands without numbers/patterns'''
+        print("execute_raw")
+        'Build a path from a string of commands without numbers/patterns'
         path = [(0,0)]
         xPos = 0
         yPos = 0
@@ -252,19 +286,19 @@ class RSUProgram:
         output = []
         for row in grid:
             output.append("".join(row))
-            print("".join(row))
+            # print("".join(row))
         return "\r\n".join(output)
 
     def execute(self):
-        """
-        joins all other commands to get output string
-        """
+        'joins all other commands to get output string'
         tokens = self.get_tokens()
-        print(tokens)
         commands = self.convert_to_raw(tokens)
-        print(commands)
         output = self.execute_raw(commands)
         return output
+
+
+
+
         
 scopeTest = """
 p1
@@ -281,7 +315,8 @@ q
 )4
 /*
   Equivalent to executing the following raw commands:
-  F F F F F R F F F F F R F F F F F R F F F F F R
+  FFFFFRFFFFFRFFFFFRFFFFFR
+  
 */
 """
 scopeTest1 = '''
@@ -326,10 +361,70 @@ q
   P1 P2
 )2 // Execute both globally defined patterns twice
 
-// Expected Output is FFFLLLRRFFFRFRLFFFLFFFLLLRRFFFRFRLFFFL
-
+// Expected Output is  FFFLLLRRFFFRFRLFFFLLLRRFFFLLLRRFFFRFRLFFFLLLRRFFFLLLRRFFFRFRLFFFLLLRRFFFLLLRRFFFRFRLFFFLLLRR
+// P1 = FFFLLLRR
+// P2 = FFFRFRLFFFLLLRR
+                    
 '''
-Test = RSUProgram(scopeTest1)
+whiteSpaceTest = '''
+p3407
+  (
+    F242 L F L F57 R F15 R
+  )
+  (
+    (
+      F L3324 R3 L4 R665 F6
+    )79
+    (
+      F7 F9 L L4 L R2 R R9
+    )48
+  )9899000
+q
+
+(
+  P3407 P3407 P3407
+)
+'''
+commentSep = '''
+p0
+  (/* This is a comment // but that is not a new one!
+// this one should not remove the end of the previous one*/
+    F2 L
+  )2 (
+    F2 R
+  )2
+q
+
+(
+  P0
+)2
+'''
+commentTest = 'this is a stray comment not escaped by a double slash or slash followed by asterisk F F F L F F F R F F F L F F F R and lowercase "flr" are not acceptable as commands'
+embdeddedDef = '''
+p1
+        p1
+            FLF
+        q    
+        p2
+            FRFP2
+            p2
+                FFR
+            q
+        q    
+    P1P2
+q
+p2
+    p1 
+        FRR
+    q
+    p2
+        RRF
+    q
+    P2P1
+q
+P2
+'''
+Test = RSUProgram(embdeddedDef)
 Test.execute()
 
 
